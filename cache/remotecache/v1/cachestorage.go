@@ -10,6 +10,7 @@ import (
 	"github.com/moby/buildkit/util/compression"
 	"github.com/moby/buildkit/worker"
 	digest "github.com/opencontainers/go-digest"
+	ocispecs "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/pkg/errors"
 )
 
@@ -338,6 +339,33 @@ func (cs *cacheResultStorage) LoadRemotes(ctx context.Context, res solver.CacheR
 		return nil, nil // return nil as it's best effort.
 	}
 	return nil, errors.WithStack(solver.ErrNotFound)
+}
+
+// IsLazyRemote reports whether loading res only creates lazy refs for its
+// blobs, which are pulled when they are read and not when they are loaded.
+func (cs *cacheResultStorage) IsLazyRemote(res solver.CacheResult) bool {
+	it := cs.byResultID(res.ID)
+	if it == nil {
+		return false
+	}
+	for _, r := range it.results {
+		if remoteID(r.Result) != res.ID {
+			continue
+		}
+		p, ok := r.Result.Provider.(interface {
+			UnlazySession(ocispecs.Descriptor) session.Group
+		})
+		if !ok {
+			return true
+		}
+		for _, desc := range r.Result.Descriptors {
+			if p.UnlazySession(desc) != nil {
+				return false
+			}
+		}
+		return true
+	}
+	return false
 }
 
 func (cs *cacheResultStorage) Exists(ctx context.Context, id string) bool {

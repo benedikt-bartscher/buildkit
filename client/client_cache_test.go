@@ -1291,6 +1291,68 @@ func reexportCacheDef(t *testing.T, sb integration.Sandbox) *llb.Definition {
 	return def
 }
 
+func testS3CacheReexport(t *testing.T, sb integration.Sandbox) {
+	integration.SkipOnPlatform(t, "windows")
+	workers.CheckFeatureCompat(t, sb,
+		workers.FeatureCacheExport,
+		workers.FeatureCacheImport,
+		workers.FeatureCacheBackendS3,
+		workers.FeatureMergeDiff,
+	)
+
+	opts := helpers.MinioOpts{
+		Region:          "us-east-1",
+		AccessKeyID:     "minioadmin",
+		SecretAccessKey: "minioadmin",
+	}
+	s3Addr, s3Bucket, cleanup, err := helpers.NewMinioServer(t, sb, opts)
+	require.NoError(t, err)
+	defer cleanup()
+
+	c, err := New(sb.Context(), sb.Address())
+	require.NoError(t, err)
+	defer c.Close()
+
+	def := reexportCacheDef(t, sb)
+
+	cacheEntry := func(name string) CacheOptionsEntry {
+		attrs := s3CacheAttrs(opts, s3Addr, s3Bucket)
+		attrs["prefix"] = "cache/"
+		attrs["manifests_prefix"] = "manifests/"
+		attrs["name"] = name
+		attrs["mode"] = "max"
+		return CacheOptionsEntry{Type: "s3", Attrs: attrs}
+	}
+
+	_, err = c.Solve(sb.Context(), def, SolveOpt{
+		CacheExports: []CacheOptionsEntry{cacheEntry("first")},
+	}, nil)
+	require.NoError(t, err)
+
+	ensurePruneAll(t, c, sb)
+
+	_, err = c.Solve(sb.Context(), def, SolveOpt{
+		CacheImports: []CacheOptionsEntry{cacheEntry("first")},
+		CacheExports: []CacheOptionsEntry{cacheEntry("second")},
+	}, nil)
+	require.NoError(t, err)
+
+	// the build only loads the diff, a single layer without parents; loading
+	// the other imported results for the export would add their layer chains
+	du, err := c.DiskUsage(sb.Context())
+	require.NoError(t, err)
+	require.Len(t, du, 1)
+	require.Empty(t, du[0].Parents)
+
+	s3c := newS3TestClient(opts, s3Addr)
+	var first, second cacheimporttypes.CacheConfig
+	require.NoError(t, json.Unmarshal(getS3Object(t, sb, s3c, s3Bucket, "cache/manifests/first"), &first))
+	require.NoError(t, json.Unmarshal(getS3Object(t, sb, s3c, s3Bucket, "cache/manifests/second"), &second))
+	// the chain of st and the diff on its own
+	require.Len(t, first.Layers, 3)
+	require.Equal(t, first, second)
+}
+
 func testRegistryCacheReexport(t *testing.T, sb integration.Sandbox) {
 	workers.CheckFeatureCompat(t, sb,
 		workers.FeatureCacheExport,

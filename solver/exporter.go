@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	cerrdefs "github.com/containerd/errdefs"
+	"github.com/moby/buildkit/util/compression"
 	digest "github.com/opencontainers/go-digest"
 )
 
@@ -187,7 +188,7 @@ func (e *exporter) ExportTo(ctx context.Context, t CacheExporterTarget, opt Cach
 			}
 		}
 
-		if (remote == nil || opt.CompressionOpt != nil) && opt.Mode != CacheExportModeRemoteOnly {
+		if (remote == nil || opt.CompressionOpt != nil) && opt.Mode != CacheExportModeRemoteOnly && !isLazyRemote(cm.results, res, remote, opt.CompressionOpt) {
 			res, err := cm.results.Load(ctx, res)
 			if err != nil {
 				if !errors.Is(err, cerrdefs.ErrNotFound) {
@@ -313,6 +314,19 @@ func (e *exporter) ExportTo(ctx context.Context, t CacheExporterTarget, opt Cach
 		res[e] = append(res[e], out)
 	}
 	return res[e], nil
+}
+
+// isLazyRemote reports whether remote can be exported without loading res.
+// Loading a lazy remote doesn't pull or check its blobs, and without forced
+// compression, resolving the loaded result keeps the blobs it was loaded from.
+func isLazyRemote(results CacheResultStorage, res CacheResult, remote *Remote, comp *compression.Config) bool {
+	if remote == nil || comp == nil || comp.Force {
+		return false
+	}
+	lr, ok := results.(interface {
+		IsLazyRemote(CacheResult) bool
+	})
+	return ok && lr.IsLazyRemote(res)
 }
 
 func getBestResult(records []*CacheRecord) *CacheRecord {

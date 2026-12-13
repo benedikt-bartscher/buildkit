@@ -28,6 +28,7 @@ var allTests = []func(t *testing.T, sb integration.Sandbox){
 	testBasicRegistryCacheImportExport,
 	testBasicS3CacheImportExport,
 	testCacheExportCacheDeletedContent,
+	testS3CacheReexport,
 	testRegistryCacheReexport,
 	testCacheExportCacheKeyLoop,
 	testCacheExportIgnoreError,
