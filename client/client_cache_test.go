@@ -10,6 +10,7 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -1276,6 +1277,83 @@ func testCacheExportCacheDeletedContent(t *testing.T, sb integration.Sandbox) {
 	for i, r := range cc.Records {
 		require.Equal(t, cc2.Records[i].Digest, r.Digest)
 		require.Equal(t, cc2.Records[i].Inputs, r.Inputs)
+	}
+}
+
+// reexportCacheDef returns a definition whose result is a diff of two cached
+// layers, so that a build loading the result from an imported cache doesn't
+// load the chain of the layer below it.
+func reexportCacheDef(t *testing.T, sb integration.Sandbox) *llb.Definition {
+	base := llb.Scratch().File(llb.Mkfile("/base", 0600, []byte("base")))
+	st := base.File(llb.Mkfile("/foo", 0600, []byte("foo")))
+	def, err := llb.Diff(base, st).Marshal(sb.Context())
+	require.NoError(t, err)
+	return def
+}
+
+func testRegistryCacheReexport(t *testing.T, sb integration.Sandbox) {
+	workers.CheckFeatureCompat(t, sb,
+		workers.FeatureCacheExport,
+		workers.FeatureCacheImport,
+		workers.FeatureCacheBackendRegistry,
+		workers.FeatureMergeDiff,
+	)
+	registry, err := sb.NewRegistry()
+	if errors.Is(err, integration.ErrRequirements) {
+		t.Skip(err.Error())
+	}
+	require.NoError(t, err)
+
+	c, err := New(sb.Context(), sb.Address())
+	require.NoError(t, err)
+	defer c.Close()
+
+	def := reexportCacheDef(t, sb)
+
+	const srcRepo = "buildkit/testcachereexport/src"
+	src := CacheOptionsEntry{
+		Type:  "registry",
+		Attrs: map[string]string{"ref": registry + "/" + srcRepo + ":latest", "mode": "max"},
+	}
+	_, err = c.Solve(sb.Context(), def, SolveOpt{
+		CacheExports: []CacheOptionsEntry{src},
+	}, nil)
+	require.NoError(t, err)
+
+	u, err := url.Parse("dummy://" + registry)
+	require.NoError(t, err)
+	sourceKey := "containerd.io/distribution.source." + u.Hostname()
+
+	for _, mode := range []string{"min", "max"} {
+		t.Run(mode, func(t *testing.T) {
+			ensurePruneAll(t, c, sb)
+
+			target := registry + "/buildkit/testcachereexport/" + mode + ":latest"
+			_, err := c.Solve(sb.Context(), def, SolveOpt{
+				CacheImports: []CacheOptionsEntry{src},
+				CacheExports: []CacheOptionsEntry{{
+					Type:  "registry",
+					Attrs: map[string]string{"ref": target, "mode": mode},
+				}},
+			}, nil)
+			require.NoError(t, err)
+
+			desc, provider, err := contentutil.ProviderFromRef(sb.Context(), target)
+			require.NoError(t, err)
+			require.Equal(t, ocispecs.MediaTypeImageManifest, desc.MediaType)
+			dt, err := content.ReadBlob(sb.Context(), provider, desc)
+			require.NoError(t, err)
+			var mfst ocispecs.Manifest
+			require.NoError(t, json.Unmarshal(dt, &mfst))
+
+			// the layers come from the imported cache, so the pusher must be
+			// able to mount them from its repository
+			require.Len(t, mfst.Layers, 3)
+			for _, l := range mfst.Layers {
+				require.NotContains(t, l.Annotations, "containerd.io/distribution.source.ref")
+				require.Contains(t, strings.Split(l.Annotations[sourceKey], ","), srcRepo)
+			}
+		})
 	}
 }
 

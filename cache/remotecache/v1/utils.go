@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 
@@ -12,7 +13,9 @@ import (
 	"github.com/moby/buildkit/solver"
 	"github.com/moby/buildkit/util/bklog"
 	"github.com/moby/buildkit/util/compression"
+	"github.com/moby/buildkit/util/contentutil"
 	digest "github.com/opencontainers/go-digest"
+	ocispecs "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/pkg/errors"
 )
 
@@ -149,6 +152,7 @@ func marshalRemote(ctx context.Context, r *solver.Remote, state *marshalState) s
 		if desc.MediaType != "" {
 			desc = compression.ConvertAllLayerMediaTypes(ctx, true, desc)[0]
 		}
+		desc = withDistributionSource(ctx, desc)
 
 		state.descriptors[desc.Digest] = DescriptorProviderPair{
 			Descriptor: desc,
@@ -171,6 +175,24 @@ func marshalRemote(ctx context.Context, r *solver.Remote, state *marshalState) s
 		parentID = id
 	}
 	return parentID
+}
+
+const distributionSourceRefAnnotation = "containerd.io/distribution.source.ref"
+
+// withDistributionSource replaces the cache ref that the registry cache
+// importer sets on a blob with the distribution source annotation that the
+// pusher reads to mount the blob from the cache repository.
+func withDistributionSource(ctx context.Context, desc ocispecs.Descriptor) ocispecs.Descriptor {
+	ref, ok := desc.Annotations[distributionSourceRefAnnotation]
+	if !ok {
+		return desc
+	}
+	desc.Annotations = maps.Clone(desc.Annotations)
+	delete(desc.Annotations, distributionSourceRefAnnotation)
+	if _, err := contentutil.AddDistributionSource(desc.Annotations, ref); err != nil {
+		bklog.G(ctx).WithError(err).Debugf("ignoring invalid cache ref %q", ref)
+	}
+	return desc
 }
 
 func marshalItem(ctx context.Context, it *item, state *marshalState) error {

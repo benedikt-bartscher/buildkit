@@ -167,6 +167,44 @@ func TestMarshalLayerMediaTypes(t *testing.T) {
 	}
 }
 
+func TestMarshalDistributionSource(t *testing.T) {
+	descs := []ocispecs.Descriptor{{
+		Digest: dgst("d0"),
+		Annotations: map[string]string{
+			"containerd.io/distribution.source.ref": "registry.example.com/foo/cache:latest",
+		},
+	}, {
+		Digest: dgst("d1"),
+		Annotations: map[string]string{
+			"containerd.io/distribution.source.ref":                  "registry.example.com/foo/cache:latest",
+			"containerd.io/distribution.source.registry.example.com": "bar",
+		},
+	}, {
+		Digest: dgst("d2"),
+	}}
+
+	cc := NewCacheChains()
+	_, ok, err := cc.Add(outputKey(dgst("foo"), 0), nil, []solver.CacheExportResult{{
+		CreatedAt: time.Now(),
+		Result:    &solver.Remote{Descriptors: descs},
+	}})
+	require.NoError(t, err)
+	require.True(t, ok)
+
+	_, descPairs, err := cc.Marshal(t.Context())
+	require.NoError(t, err)
+
+	require.Equal(t, map[string]string{
+		"containerd.io/distribution.source.registry.example.com": "foo/cache",
+	}, descPairs[dgst("d0")].Descriptor.Annotations)
+	require.Equal(t, map[string]string{
+		"containerd.io/distribution.source.registry.example.com": "bar,foo/cache",
+	}, descPairs[dgst("d1")].Descriptor.Annotations)
+	require.Empty(t, descPairs[dgst("d2")].Descriptor.Annotations)
+
+	require.Contains(t, descs[0].Annotations, "containerd.io/distribution.source.ref")
+}
+
 func dgst(s string) digest.Digest {
 	return digest.FromBytes([]byte(s))
 }
